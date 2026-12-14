@@ -1,0 +1,674 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Qrator WAF 指纹采集</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: #f5f5f5;
+    padding: 20px;
+    max-width: 800px;
+    margin: 0 auto;
+  }
+  h1 { font-size: 20px; margin-bottom: 8px; }
+  .desc { color: #666; font-size: 14px; margin-bottom: 16px; }
+  .btn-row { display: flex; gap: 12px; margin-bottom: 16px; }
+  button {
+    padding: 12px 24px;
+    font-size: 16px;
+    border: none;
+    border-radius: 6px;
+    cursor: pointer;
+    font-weight: 600;
+  }
+  #runBtn { background: #1976d2; color: #fff; }
+  #runBtn:disabled { background: #999; }
+  #copyBtn { background: #43a047; color: #fff; }
+  #copyBtn:disabled { background: #999; }
+  #status {
+    padding: 10px 14px;
+    border-radius: 6px;
+    font-size: 14px;
+    margin-bottom: 12px;
+    display: none;
+  }
+  #status.info { display: block; background: #e3f2fd; color: #1565c0; }
+  #status.ok { display: block; background: #e8f5e9; color: #2e7d32; }
+  #status.err { display: block; background: #ffebee; color: #c62828; }
+  pre {
+    background: #263238;
+    color: #eceff1;
+    padding: 16px;
+    border-radius: 6px;
+    font-size: 12px;
+    line-height: 1.5;
+    overflow: auto;
+    max-height: 500px;
+    white-space: pre-wrap;
+    word-break: break-all;
+    display: none;
+  }
+  .hint {
+    margin-top: 12px;
+    font-size: 13px;
+    color: #888;
+  }
+</style>
+</head>
+<body>
+
+<h1>Qrator WAF 指纹采集</h1>
+<p class="desc">
+  点击「开始采集」→ 等待完成 → 点击「拷贝结果」
+</p>
+
+<div class="btn-row">
+  <button id="runBtn">开始采集</button>
+  <button id="copyBtn" disabled>拷贝结果</button>
+</div>
+
+<div id="status"></div>
+<pre id="output"></pre>
+
+<p class="hint">
+  提示：如果页面是 HTTP（非 HTTPS），部分 API（如 WebGL、Audio）可能不可用，
+  建议用 <code>https://</code> 页面加载本脚本，或直接打开 <code>https://example.com</code>
+  然后在控制台粘贴脚本内容执行。
+</p>
+
+<script>
+(function () {
+  'use strict';
+
+  var runBtn = document.getElementById('runBtn');
+  var copyBtn = document.getElementById('copyBtn');
+  var statusEl = document.getElementById('status');
+  var outputEl = document.getElementById('output');
+  var finalResult = null;
+
+  function setStatus(msg, cls) {
+    statusEl.textContent = msg;
+    statusEl.className = cls;
+  }
+
+  runBtn.addEventListener('click', function () {
+    runBtn.disabled = true;
+    copyBtn.disabled = true;
+    setStatus('采集中…', 'info');
+    outputEl.style.display = 'none';
+
+    try {
+      var r = collect();
+      // highEntropy is async — handle both sync and async paths
+      if (r.__async) {
+        r.__then(function (done) {
+          finish(done);
+        });
+      } else {
+        finish(r);
+      }
+    } catch (e) {
+      setStatus('采集出错: ' + e.message, 'err');
+      runBtn.disabled = false;
+    }
+  });
+
+  function finish(r) {
+    delete r.__async;
+    delete r.__then;
+    finalResult = JSON.stringify(r, null, 2);
+    outputEl.textContent = finalResult;
+    outputEl.style.display = 'block';
+    setStatus('采集完成 ✓  点击「拷贝结果」复制 JSON', 'ok');
+    copyBtn.disabled = false;
+    runBtn.disabled = false;
+  }
+
+  copyBtn.addEventListener('click', function () {
+    if (!finalResult) return;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(finalResult).then(function () {
+        setStatus('已拷贝到剪贴板 ✓', 'ok');
+      }).catch(function () {
+        fallbackCopy();
+      });
+    } else {
+      fallbackCopy();
+    }
+  });
+
+  function fallbackCopy() {
+    var ta = document.createElement('textarea');
+    ta.value = finalResult;
+    ta.style.position = 'fixed';
+    ta.style.left = '-9999px';
+    document.body.appendChild(ta);
+    ta.select();
+    try {
+      document.execCommand('copy');
+      setStatus('已拷贝到剪贴板 ✓ (fallback)', 'ok');
+    } catch (e) {
+      setStatus('拷贝失败，请手动选择下方文本复制', 'err');
+    }
+    document.body.removeChild(ta);
+  }
+
+  // ==================== 采集逻辑 ====================
+
+  function collect() {
+    var result = {
+      _meta: {
+        url: location.href,
+        protocol: location.protocol,
+        title: document.title,
+        timestamp: new Date().toISOString(),
+        epochSec: Math.floor(Date.now() / 1000)
+      }
+    };
+
+    // ---- 1. Navigator 核心 ----
+    result.navigator = {};
+    try {
+      result.navigator.userAgent = navigator.userAgent;
+      result.navigator.appCodeName = navigator.appCodeName;
+      result.navigator.appName = navigator.appName;
+      result.navigator.appVersion = navigator.appVersion;
+      result.navigator.language = navigator.language;
+      result.navigator.languages = Array.prototype.slice.call(navigator.languages || []);
+      result.navigator.platform = navigator.platform;
+      result.navigator.hardwareConcurrency = navigator.hardwareConcurrency;
+      result.navigator.maxTouchPoints = navigator.maxTouchPoints;
+      result.navigator.cookieEnabled = navigator.cookieEnabled;
+      result.navigator.doNotTrack = navigator.doNotTrack;
+      result.navigator.webdriver = navigator.webdriver;
+      result.navigator.onLine = navigator.onLine;
+      result.navigator.product = navigator.product;
+      result.navigator.productSub = navigator.productSub;
+      result.navigator.vendor = navigator.vendor;
+      result.navigator.vendorSub = navigator.vendorSub;
+      if (navigator.deviceMemory !== undefined) {
+        result.navigator.deviceMemory = navigator.deviceMemory;
+      }
+    } catch (e) { result.navigator._error = String(e); }
+
+    // ---- 2. UserAgentData (Chromium) ----
+    var asyncPending = false;
+    if (navigator.userAgentData) {
+      result.userAgentData = {};
+      try {
+        result.userAgentData.mobile = navigator.userAgentData.mobile;
+        result.userAgentData.platform = navigator.userAgentData.platform;
+        result.userAgentData.brands = Array.prototype.slice.call(navigator.userAgentData.brands || []);
+        if (navigator.userAgentData.getHighEntropyValues) {
+          asyncPending = true;
+        }
+      } catch (e) {
+        result.userAgentData._error = String(e);
+      }
+    }
+
+    // ---- 3. Screen ----
+    result.screen = {};
+    try {
+      result.screen.width = screen.width;
+      result.screen.height = screen.height;
+      result.screen.availWidth = screen.availWidth;
+      result.screen.availHeight = screen.availHeight;
+      result.screen.colorDepth = screen.colorDepth;
+      result.screen.pixelDepth = screen.pixelDepth;
+      result.screen.orientation = screen.orientation ? {
+        type: screen.orientation.type,
+        angle: screen.orientation.angle
+      } : null;
+    } catch (e) { result.screen._error = String(e); }
+
+    // ---- 4. Window ----
+    result.window = {};
+    try {
+      result.window.innerWidth = window.innerWidth;
+      result.window.innerHeight = window.innerHeight;
+      result.window.outerWidth = window.outerWidth;
+      result.window.outerHeight = window.outerHeight;
+      result.window.devicePixelRatio = window.devicePixelRatio;
+      result.window.screenX = window.screenX;
+      result.window.screenY = window.screenY;
+    } catch (e) { result.window._error = String(e); }
+
+    // ---- 5. 时区 ----
+    result.timezone = {};
+    try {
+      result.timezone.name = (function () {
+        try { return Intl.DateTimeFormat().resolvedOptions().timeZone; } catch (_) { return null; }
+      })();
+      result.timezone.offsetMin = new Date().getTimezoneOffset();
+      var janOffset = new Date('2026-01-15T12:00:00').getTimezoneOffset();
+      var julOffset = new Date('2026-07-15T12:00:00').getTimezoneOffset();
+      result.timezone.janOffset = janOffset;
+      result.timezone.julOffset = julOffset;
+      result.timezone.dstExists = janOffset !== julOffset;
+    } catch (e) { result.timezone._error = String(e); }
+
+    // ---- 6. Plugins ----
+    result.plugins = [];
+    try {
+      for (var i = 0; i < navigator.plugins.length; i++) {
+        var p = navigator.plugins[i];
+        result.plugins.push({
+          name: p.name,
+          filename: p.filename,
+          description: p.description,
+          length: p.length
+        });
+      }
+    } catch (e) { result.plugins_error = String(e); }
+
+    // ---- 7. MIME types ----
+    result.mimeTypes = [];
+    try {
+      for (var i = 0; i < navigator.mimeTypes.length; i++) {
+        var m = navigator.mimeTypes[i];
+        result.mimeTypes.push({
+          type: m.type,
+          suffixes: m.suffixes,
+          description: m.description
+        });
+      }
+    } catch (e) { result.mimeTypes_error = String(e); }
+
+    // ---- 8. Canvas 2D ----
+    result.canvas = {};
+    try {
+      var c = document.createElement('canvas');
+      c.width = 280;
+      c.height = 60;
+      var ctx = c.getContext('2d');
+      ctx.textBaseline = 'top';
+      ctx.font = '14px Arial';
+      ctx.fillStyle = '#f60';
+      ctx.fillRect(125, 1, 62, 20);
+      ctx.fillStyle = '#069';
+      ctx.fillText('Qrator Fingerprint Test 2026', 2, 15);
+      ctx.fillStyle = 'rgba(102, 204, 0, 0.7)';
+      ctx.fillText('Qrator Fingerprint Test 2026', 4, 17);
+      var dataUrl = c.toDataURL();
+      result.canvas.dataUrlLen = dataUrl.length;
+      // djb2 hash
+      var hash = 5381;
+      for (var i = 0; i < dataUrl.length; i++) {
+        hash = ((hash << 5) + hash) + dataUrl.charCodeAt(i);
+        hash = hash & hash;
+      }
+      result.canvas.hash = (hash >>> 0).toString(16);
+      // Also try willReadFrequently
+      var c2 = document.createElement('canvas');
+      result.canvas.willReadFrequently = false;
+      try {
+        var ctx2 = c2.getContext('2d', { willReadFrequently: true });
+        result.canvas.willReadFrequently = !!ctx2;
+      } catch (_) {}
+    } catch (e) { result.canvas._error = String(e); }
+
+    // ---- 9. WebGL ----
+    result.webgl = {};
+    try {
+      var glCanvas = document.createElement('canvas');
+      var gl = glCanvas.getContext('webgl') || glCanvas.getContext('experimental-webgl');
+      if (gl) {
+        result.webgl.renderer = gl.getParameter(gl.RENDERER);
+        result.webgl.vendor = gl.getParameter(gl.VENDOR);
+        result.webgl.version = gl.getParameter(gl.VERSION);
+        result.webgl.shaderVersion = gl.getParameter(gl.SHADING_LANGUAGE_VERSION);
+        result.webgl.maxTextureSize = gl.getParameter(gl.MAX_TEXTURE_SIZE);
+        result.webgl.maxVertexAttribs = gl.getParameter(gl.MAX_VERTEX_ATTRIBS);
+        result.webgl.maxViewports = gl.getParameter(gl.MAX_VIEWPORT_DIMS);
+        var dbgExt = gl.getExtension('WEBGL_debug_renderer_info');
+        if (dbgExt) {
+          result.webgl.unmaskedRenderer = gl.getParameter(dbgExt.UNMASKED_RENDERER_WEBGL);
+          result.webgl.unmaskedVendor = gl.getParameter(dbgExt.UNMASKED_VENDOR_WEBGL);
+        }
+        var gl2 = glCanvas.getContext('webgl2');
+        result.webgl.webgl2Available = !!gl2;
+        if (gl2) {
+          result.webgl.webgl2Version = gl2.getParameter(gl2.VERSION);
+        }
+        // WebGL context attributes
+        result.webgl.contextAttributes = gl.getContextAttributes();
+      } else {
+        result.webgl.available = false;
+      }
+    } catch (e) { result.webgl._error = String(e); }
+
+    // ---- 10. Audio ----
+    result.audio = {};
+    try {
+      result.audio.contextAvailable = !!(window.AudioContext || window.webkitAudioContext);
+      result.audio.webkitAudioContext = !!window.webkitAudioContext;
+      result.audio.mediaStreamAudioDestinationNode = !!(window.MediaStreamAudioDestinationNode);
+    } catch (e) { result.audio._error = String(e); }
+
+    // ---- 11. 字体 ----
+    result.fonts = {};
+    try {
+      var ref = document.createElement('span');
+      ref.style.fontFamily = 'monospace';
+      ref.style.fontSize = '72px';
+      ref.textContent = 'Qrator Font Test';
+      ref.style.position = 'fixed';
+      ref.style.left = '-9999px';
+      ref.style.top = '0';
+      document.body.appendChild(ref);
+      var monoW = ref.offsetWidth;
+      document.body.removeChild(ref);
+
+      var sans = document.createElement('span');
+      sans.style.fontFamily = 'sans-serif';
+      sans.style.fontSize = '72px';
+      sans.textContent = 'Qrator Font Test';
+      sans.style.position = 'fixed';
+      sans.style.left = '-9999px';
+      sans.style.top = '0';
+      document.body.appendChild(sans);
+      var sansW = sans.offsetWidth;
+      document.body.removeChild(sans);
+
+      var serif = document.createElement('span');
+      serif.style.fontFamily = 'serif';
+      serif.style.fontSize = '72px';
+      serif.textContent = 'Qrator Font Test';
+      serif.style.position = 'fixed';
+      serif.style.left = '-9999px';
+      serif.style.top = '0';
+      document.body.appendChild(serif);
+      var serifW = serif.offsetWidth;
+      document.body.removeChild(serif);
+
+      result.fonts.monoWidth = monoW;
+      result.fonts.sansWidth = sansW;
+      result.fonts.serifWidth = serifW;
+      result.fonts.monospaceDiffers = monoW !== sansW;
+      result.fonts.serifDiffers = serifW !== sansW;
+    } catch (e) { result.fonts._error = String(e); }
+
+    // ---- 12. Touch / Pointer ----
+    result.touch = {};
+    try {
+      result.touch.maxTouchPoints = navigator.maxTouchPoints;
+      result.touch.ontouchstart = 'ontouchstart' in window;
+      result.touch.onpointerdown = 'onpointerdown' in window;
+      result.touch.onmspointerdown = 'onmspointerdown' in window;
+      result.touch.PointerEvent = !!window.PointerEvent;
+      result.touch.Touch = !!window.Touch;
+      result.touch.TouchEvent = !!window.TouchEvent;
+      result.touch.PointerLockElement = !!document.pointerLockElement;
+      result.touch.hasPointerLock = 'requestPointerLock' in document.documentElement;
+      if (navigator.pointerEnabled !== undefined) {
+        result.touch.pointerEnabled = navigator.pointerEnabled;
+      }
+      if (navigator.msMaxTouchPoints !== undefined) {
+        result.touch.msMaxTouchPoints = navigator.msMaxTouchPoints;
+      }
+    } catch (e) { result.touch._error = String(e); }
+
+    // ---- 13. Media ----
+    result.media = {};
+    try {
+      result.media.hasMediaDevices = !!navigator.mediaDevices;
+      result.media.hasGetUserMedia = !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
+      result.media.hasEnumerateDevices = !!(navigator.mediaDevices && navigator.mediaDevices.enumerateDevices);
+      result.media.hasAudioTrack = !!window.AudioTrack;
+      result.media.hasVideoTrack = !!window.VideoTrack;
+      result.media.hasMediaRecorder = !!window.MediaRecorder;
+      result.media.hasWebRTC = !!window.RTCPeerConnection;
+    } catch (e) { result.media._error = String(e); }
+
+    // ---- 14. Performance ----
+    result.performance = {};
+    try {
+      result.performance.hasNow = typeof performance.now === 'function';
+      result.performance.hasTiming = !!performance.timing;
+      result.performance.hasMemory = !!performance.memory;
+      if (performance.memory) {
+        result.performance.jsHeapSizeLimit = performance.memory.jsHeapSizeLimit;
+        result.performance.totalJSHeapSize = performance.memory.totalJSHeapSize;
+        result.performance.usedJSHeapSize = performance.memory.usedJSHeapSize;
+      }
+      if (performance.navigation) {
+        result.performance.navType = performance.navigation.type;
+        result.performance.redirectCount = performance.navigation.redirectCount;
+      }
+      result.performance.hasPerformanceObserver = typeof PerformanceObserver !== 'undefined';
+    } catch (e) { result.performance._error = String(e); }
+
+    // ---- 15. Worker / SW ----
+    result.worker = {};
+    try {
+      result.worker.Worker = !!window.Worker;
+      result.worker.SharedWorker = !!window.SharedWorker;
+      result.worker.ServiceWorker = !!navigator.serviceWorker;
+      result.worker.BroadcastChannel = !!window.BroadcastChannel;
+      result.worker.MessageChannel = !!window.MessageChannel;
+    } catch (e) { result.worker._error = String(e); }
+
+    // ---- 16. Web API 布尔检测 ----
+    result.webAPI = {};
+    var checks = [
+      ['WebSocket', function () { return !!window.WebSocket; }],
+      ['RTCPeerConnection', function () { return !!window.RTCPeerConnection; }],
+      ['fetch', function () { return typeof window.fetch === 'function'; }],
+      ['XMLHttpRequest', function () { return !!window.XMLHttpRequest; }],
+      ['localStorage', function () {
+        try { localStorage.setItem('__qf', '1'); localStorage.removeItem('__qf'); return true; }
+        catch (_) { return false; }
+      }],
+      ['sessionStorage', function () {
+        try { sessionStorage.setItem('__qf', '1'); sessionStorage.removeItem('__qf'); return true; }
+        catch (_) { return false; }
+      }],
+      ['indexedDB', function () { return !!window.indexedDB; }],
+      ['FileReader', function () { return !!window.FileReader; }],
+      ['requestAnimationFrame', function () { return typeof window.requestAnimationFrame === 'function'; }],
+      ['MutationObserver', function () { return !!window.MutationObserver; }],
+      ['IntersectionObserver', function () { return !!window.IntersectionObserver; }],
+      ['ResizeObserver', function () { return !!window.ResizeObserver; }],
+      ['Promise', function () { return typeof Promise !== 'undefined'; }],
+      ['Symbol', function () { return typeof Symbol !== 'undefined'; }],
+      ['Proxy', function () { return typeof Proxy !== 'undefined'; }],
+      ['Reflect', function () { return typeof Reflect !== 'undefined'; }],
+      ['atob', function () { return typeof window.atob === 'function'; }],
+      ['btoa', function () { return typeof window.btoa === 'function'; }],
+      ['crypto', function () { return !!window.crypto; }],
+      ['crypto.subtle', function () { return !!(window.crypto && window.crypto.subtle); }],
+      ['geolocation', function () { return !!navigator.geolocation; }],
+      ['getBattery', function () { return !!navigator.getBattery; }],
+      ['vibrate', function () { return !!navigator.vibrate; }],
+      ['deviceMotion', function () { return 'ondevicemotion' in window; }],
+      ['deviceOrientation', function () { return 'ondeviceorientation' in window; }],
+      ['SharedArrayBuffer', function () { return typeof SharedArrayBuffer !== 'undefined'; }],
+      ['Atomics', function () { return typeof Atomics !== 'undefined'; }],
+      ['OffscreenCanvas', function () { return typeof OffscreenCanvas !== 'undefined'; }],
+      ['AbortController', function () { return typeof AbortController !== 'undefined'; }],
+      ['ReadableStream', function () { return typeof ReadableStream !== 'undefined'; }],
+      ['WritableStream', function () { return typeof WritableStream !== 'undefined'; }],
+      ['TransformStream', function () { return typeof TransformStream !== 'undefined'; }],
+      ['requestIdleCallback', function () { return typeof window.requestIdleCallback === 'function'; }],
+      ['speechSynthesis', function () { return !!window.speechSynthesis; }],
+      ['webkitSpeechRecognition', function () { return !!window.webkitSpeechRecognition; }],
+      ['DataTransfer', function () { return !!window.DataTransfer; }],
+      ['File', function () { return !!window.File; }],
+      ['Blob', function () { return !!window.Blob; }],
+      ['URL', function () { return !!window.URL; }],
+      ['URLSearchParams', function () { return !!window.URLSearchParams; }],
+      ['TextEncoder', function () { return !!window.TextEncoder; }],
+      ['TextDecoder', function () { return !!window.TextDecoder; }],
+      ['CompressionStream', function () { return typeof CompressionStream !== 'undefined'; }],
+      ['WebAssembly', function () { return typeof WebAssembly !== 'undefined'; }],
+      ['crypto.randomUUID', function () {
+        try { return typeof crypto.randomUUID === 'function'; } catch (_) { return false; }
+      }],
+      ['canvas.toBlob', function () {
+        try { return typeof document.createElement('canvas').toBlob === 'function'; } catch (_) { return false; }
+      }],
+      ['canvas.captureStream', function () {
+        try { return typeof document.createElement('canvas').captureStream === 'function'; } catch (_) { return false; }
+      }],
+      ['document.fonts', function () { return !!document.fonts; }],
+      ['CSS.supports', function () { return !!(window.CSS && window.CSS.supports); }],
+      ['crypto.getRandomValues', function () {
+        try { return typeof crypto.getRandomValues === 'function'; } catch (_) { return false; }
+      }]
+    ];
+    for (var i = 0; i < checks.length; i++) {
+      try {
+        result.webAPI[checks[i][0]] = checks[i][1]();
+      } catch (e) {
+        result.webAPI[checks[i][0]] = false;
+      }
+    }
+
+    // ---- 17. 网络 ----
+    result.connection = {};
+    try {
+      if (navigator.connection) {
+        result.connection.type = navigator.connection.type;
+        result.connection.effectiveType = navigator.connection.effectiveType;
+        result.connection.downlink = navigator.connection.downlink;
+        result.connection.rtt = navigator.connection.rtt;
+        result.connection.saveData = navigator.connection.saveData;
+      } else {
+        result.connection.available = false;
+      }
+    } catch (e) { result.connection._error = String(e); }
+
+    // ---- 18. History ----
+    result.history = {};
+    try {
+      result.history.length = history.length;
+      result.history.scrollRestoration = history.scrollRestoration;
+    } catch (e) { result.history._error = String(e); }
+
+    // ---- 19. Document ----
+    result.document = {};
+    try {
+      result.document.readyState = document.readyState;
+      result.document.characterSet = document.characterSet;
+      result.document.inputEncoding = document.inputEncoding;
+      result.document.doctype = document.doctype ? document.doctype.name : null;
+    } catch (e) { result.document._error = String(e); }
+
+    // ---- 20. CSS 媒体查询 ----
+    result.mediaQueries = {};
+    try {
+      result.mediaQueries.pointerCoarse = window.matchMedia('(pointer: coarse)').matches;
+      result.mediaQueries.pointerFine = window.matchMedia('(pointer: fine)').matches;
+      result.mediaQueries.isMobile = window.matchMedia('(max-width: 768px)').matches;
+      result.mediaQueries.prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+      result.mediaQueries.colorGamutSrgb = window.matchMedia('(color-gamut: srgb)').matches;
+      result.mediaQueries.colorGamutWide = window.matchMedia('(color-gamut: rec2020)').matches;
+      result.mediaQueries.dynamicRangeHigh = window.matchMedia('(dynamic-range: high)').matches;
+      result.mediaQueries.anyHover = window.matchMedia('(any-hover)').matches;
+      result.mediaQueries.anyPointer = window.matchMedia('(any-pointer: fine)').matches;
+    } catch (e) { result.mediaQueries._error = String(e); }
+
+    // ---- 21. Intl ----
+    result.intl = {};
+    try {
+      var opts = Intl.DateTimeFormat().resolvedOptions();
+      result.intl.locale = opts.locale;
+      result.intl.calendar = opts.calendar;
+      result.intl.numberingSystem = opts.numberingSystem;
+      result.intl.timeZone = opts.timeZone;
+      var nOpts = Intl.NumberFormat().resolvedOptions();
+      result.intl.numberFormatLocale = nOpts.locale;
+      result.intl.numberFormatNumberingSystem = nOpts.numberingSystem;
+    } catch (e) { result.intl._error = String(e); }
+
+    // ---- 22. 杂项 ----
+    result.misc = {};
+    try {
+      result.misc.hasSharedArrayBuffer = typeof SharedArrayBuffer !== 'undefined';
+      result.misc.hasAtomics = typeof Atomics !== 'undefined';
+      result.misc.hasOffscreenCanvas = typeof OffscreenCanvas !== 'undefined';
+      result.misc.hasPerformanceObserver = typeof PerformanceObserver !== 'undefined';
+      result.misc.hasRequestIdleCallback = typeof requestIdleCallback === 'function';
+      result.misc.hasAbortController = typeof AbortController !== 'undefined';
+      result.misc.hasReadableStream = typeof ReadableStream !== 'undefined';
+      result.misc.hasCryptoRandomUUID = (function () {
+        try { return typeof crypto.randomUUID === 'function'; } catch (_) { return false; }
+      })();
+      result.misc.hasCompressionStream = typeof CompressionStream !== 'undefined';
+      result.misc.hasWebAssembly = typeof WebAssembly !== 'undefined';
+      result.misc.hasTextEncoder = !!window.TextEncoder;
+      result.misc.hasTextDecoder = !!window.TextDecoder;
+      result.misc.hasDocumentFonts = !!document.fonts;
+      result.misc.hasDataTransfer = !!window.DataTransfer;
+      result.misc.hasFileAPI = !!window.File;
+      result.misc.hasBlob = !!window.Blob;
+    } catch (e) { result.misc._error = String(e); }
+
+    // ---- 23. HTTP 头（推断） ----
+    result.httpHeaders = {};
+    try {
+      result.httpHeaders.acceptLanguage = navigator.language;
+      result.httpHeaders.userAgent = navigator.userAgent;
+      result.httpHeaders.dnt = navigator.doNotTrack === '1' ? '1' : null;
+    } catch (e) { result.httpHeaders._error = String(e); }
+
+    // ---- 24. 额外：Canvas 多尺寸测试 ----
+    result.canvasMulti = {};
+    try {
+      var sizes = [[1, 1], [10, 10], [100, 50], [200, 100]];
+      for (var i = 0; i < sizes.length; i++) {
+        var mc = document.createElement('canvas');
+        mc.width = sizes[i][0];
+        mc.height = sizes[i][1];
+        var mctx = mc.getContext('2d');
+        mctx.fillStyle = 'red';
+        mctx.fillRect(0, 0, sizes[i][0], sizes[i][1]);
+        var md = mc.toDataURL();
+        var mh = 5381;
+        for (var j = 0; j < md.length; j++) {
+          mh = ((mh << 5) + mh) + md.charCodeAt(j);
+          mh = mh & mh;
+        }
+        result.canvasMulti['c' + i] = (mh >>> 0).toString(16);
+      }
+    } catch (e) { result.canvasMulti._error = String(e); }
+
+    // ---- 25. 额外：SVG 检测 ----
+    result.svg = {};
+    try {
+      var svgNS = 'http://www.w3.org/2000/svg';
+      var svgEl = document.createElementNS(svgNS, 'svg');
+      result.svg.createElementNS = !!svgEl;
+      result.svg.hasSVGElement = !!window.SVGSVGElement;
+      result.svg.hasSVGRect = !!window.SVGRectElement;
+    } catch (e) { result.svg._error = String(e); }
+
+    // ---- Async: highEntropyValues ----
+    if (asyncPending && navigator.userAgentData && navigator.userAgentData.getHighEntropyValues) {
+      result.__async = true;
+      result.__then = function (cb) {
+        navigator.userAgentData.getHighEntropyValues([
+          'architecture', 'bitness', 'fullVersionList',
+          'model', 'platform', 'platformVersion',
+          'uaFullVersion', 'formFactor'
+        ]).then(function (d) {
+          result.userAgentData.highEntropy = d;
+          cb(result);
+        }).catch(function (e) {
+          result.userAgentData.highEntropyError = String(e);
+          cb(result);
+        });
+      };
+    }
+
+    return result;
+  }
+})();
+</script>
+
+</body>
+</html>
