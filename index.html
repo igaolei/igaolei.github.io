@@ -93,6 +93,33 @@
             display: block;
         }
 
+        .ua-ch-details {
+            margin-top: 1rem;
+            border: 1px solid var(--border-color);
+            border-radius: 6px;
+            overflow: hidden;
+        }
+
+        .ua-ch-details summary {
+            padding: 0.75rem;
+            font-weight: 600;
+            cursor: pointer;
+            user-select: none;
+        }
+
+        .ua-ch-content {
+            padding: 0 0.75rem 0.75rem;
+        }
+
+        .ua-ch-item {
+            margin-top: 0.75rem;
+        }
+
+        .ua-ch-empty {
+            color: var(--text-muted);
+            font-size: 0.9rem;
+        }
+
         .dimension-grid {
             display: grid;
             grid-template-columns: 1fr 1fr;
@@ -130,6 +157,10 @@
                 <span class="info-label">当前浏览器的 User-Agent:</span>
                 <code class="info-value" id="ua-display">正在获取...</code>
             </div>
+            <details class="ua-ch-details">
+                <summary>UA-CH 请求头</summary>
+                <div class="ua-ch-content" id="ua-ch-display">正在获取...</div>
+            </details>
         </section>
 
         <!-- 屏幕与视口尺寸部分 -->
@@ -177,8 +208,81 @@
             document.getElementById('viewport-dim').textContent = `${viewportWidth} x ${viewportHeight}`;
         }
 
+        function formatBrandList(brands) {
+            if (!Array.isArray(brands) || brands.length === 0) {
+                return null;
+            }
+            return brands
+                .map(({ brand, version }) => `${JSON.stringify(brand)};v=${JSON.stringify(version)}`)
+                .join(', ');
+        }
+
+        function formatHeaderString(value) {
+            return typeof value === 'string' ? JSON.stringify(value) : null;
+        }
+
+        async function updateUaChInfo() {
+            const display = document.getElementById('ua-ch-display');
+            display.textContent = '';
+
+            if (!navigator.userAgentData) {
+                const message = document.createElement('p');
+                message.className = 'ua-ch-empty';
+                message.textContent = '当前浏览器不支持 UA-CH（navigator.userAgentData）。';
+                display.appendChild(message);
+                return;
+            }
+
+            const uaData = navigator.userAgentData;
+            let highEntropyValues = {};
+
+            if (typeof uaData.getHighEntropyValues === 'function') {
+                try {
+                    highEntropyValues = await uaData.getHighEntropyValues([
+                        'architecture',
+                        'bitness',
+                        'fullVersionList',
+                        'model',
+                        'platformVersion',
+                        'wow64'
+                    ]);
+                } catch (error) {
+                    highEntropyValues = {};
+                }
+            }
+
+            const headers = [
+                ['Sec-CH-UA', formatBrandList(uaData.brands)],
+                ['Sec-CH-UA-Mobile', uaData.mobile ? '?1' : '?0'],
+                ['Sec-CH-UA-Platform', formatHeaderString(uaData.platform)],
+                ['Sec-CH-UA-Arch', formatHeaderString(highEntropyValues.architecture)],
+                ['Sec-CH-UA-Bitness', formatHeaderString(highEntropyValues.bitness)],
+                ['Sec-CH-UA-Full-Version-List', formatBrandList(highEntropyValues.fullVersionList)],
+                ['Sec-CH-UA-Model', formatHeaderString(highEntropyValues.model)],
+                ['Sec-CH-UA-Platform-Version', formatHeaderString(highEntropyValues.platformVersion)],
+                ['Sec-CH-UA-WoW64', typeof highEntropyValues.wow64 === 'boolean' ? (highEntropyValues.wow64 ? '?1' : '?0') : null]
+            ];
+
+            headers.forEach(([name, value]) => {
+                const item = document.createElement('div');
+                item.className = 'ua-ch-item';
+
+                const label = document.createElement('span');
+                label.className = 'info-label';
+                label.textContent = `${name}:`;
+
+                const headerValue = document.createElement('code');
+                headerValue.className = 'info-value';
+                headerValue.textContent = value === null ? '未提供' : value;
+
+                item.append(label, headerValue);
+                display.appendChild(item);
+            });
+        }
+
         // 初始化显示
         updateInfo();
+        updateUaChInfo();
 
         // 监听窗口大小变化
         window.addEventListener('resize', updateInfo);
